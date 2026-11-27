@@ -277,6 +277,8 @@ function qrMarkerPayload(form, validDays) {
     bim_pos_y: qrFormNum(form.y, 0),
     bim_pos_z: qrFormNum(form.z, 0),
     rotation_angle: qrFormNum(form.rotation, 0),
+    placed_on_site: form.placedOnSite ? 1 : 0,
+    pier_id: form.pierId.trim() || null,
   }
   if (validDays != null && validDays !== '') {
     payload.valid_days = Number(validDays) || 30
@@ -323,6 +325,28 @@ function QrMarkerConfigFields({ t, form, set }) {
           <input className="form-input" type="number" value={form.sizeCm} onChange={(e) => set('sizeCm', e.target.value)} />
         </div>
       </div>
+      <div className="form-row-grid">
+        <div>
+          <label className="form-label">{t('qr_pier')}</label>
+          <input
+            className="form-input font-mono"
+            value={form.pierId}
+            onChange={(e) => set('pierId', e.target.value)}
+            placeholder={t('qr_pier_ph')}
+            maxLength={100}
+          />
+        </div>
+        <div className="flex items-end pb-1">
+          <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={!!form.placedOnSite}
+              onChange={(e) => set('placedOnSite', e.target.checked)}
+            />
+            <span className="text-sm font-semibold">{t('qr_placed')}</span>
+          </label>
+        </div>
+      </div>
       <div className="form-row">
         <label className="form-label">{t('qr_pos')}</label>
         <div className="grid grid-cols-3 gap-3.5">
@@ -346,6 +370,8 @@ const QR_FORM_DEFAULTS = {
   y: 0,
   z: 0,
   rotation: 0,
+  pierId: '',
+  placedOnSite: false,
 }
 
 function useQrFormState() {
@@ -359,6 +385,8 @@ function useQrFormState() {
     y: m.bim_pos_y ?? 0,
     z: m.bim_pos_z ?? 0,
     rotation: m.rotation_angle ?? 0,
+    pierId: m.pier_id || '',
+    placedOnSite: !!Number(m.placed_on_site),
   }), [])
   return { form, set, reset, loadFromMarker }
 }
@@ -604,6 +632,14 @@ function QrViewModal({ activeModal, modalData, closeModal, toast, t, openModal }
               )}
             </div>
             <p className="text-xs text-text-muted mt-4 font-mono break-all">{code}</p>
+            <div className="flex flex-wrap justify-center gap-2 mt-3">
+              {marker?.pier_id ? (
+                <span className="chip chip-blue font-mono">{t('qr_pier')}: {marker.pier_id}</span>
+              ) : null}
+              <span className={`chip ${Number(marker?.placed_on_site) ? 'chip-green' : 'chip-gray'}`}>
+                {Number(marker?.placed_on_site) ? t('qr_placed_yes') : t('qr_placed_no')}
+              </span>
+            </div>
             {marker?.expires_at ? (
               <p className="text-sm text-text-muted mt-3">
                 {t('qr_expires_label')}: {formatQrExpires(marker.expires_at, t)}
@@ -991,7 +1027,10 @@ function UserNewModal({ activeModal, closeModal, toast, t, refreshData, openModa
   }, [activeModal])
 
   const handleCreate = async () => {
-    if (!fullName.trim() || !email.trim() || !password) return
+    if (!fullName.trim() || !email.trim() || !password) {
+      toast('err', t('err_required_fields'))
+      return
+    }
     if (!isPasswordStrong(password, passwordPolicy || undefined)) {
       const fail = getRuleChecks(password, passwordPolicy || undefined).find((r) => !r.ok)
       toast('err', fail ? formatRuleLabel(t, fail) : t('register_password_min'))
@@ -2362,6 +2401,7 @@ function ProjectModal({ activeModal, modalData, closeModal, toast, t, refreshPro
       setPickUserId('')
       setMemberQuery('')
       setPickerOpen(false)
+      refreshProjects()
       toast('success', t('prj_member_added'))
     } catch (err) {
       toast('err', err.message)
@@ -2375,6 +2415,7 @@ function ProjectModal({ activeModal, modalData, closeModal, toast, t, refreshPro
     try {
       await removeTeamMember(projectId, userId)
       await reloadTeam()
+      refreshProjects()
       toast('success', t('prj_member_removed'))
     } catch (err) {
       toast('err', err.message)
@@ -2938,12 +2979,24 @@ function ProjectModal({ activeModal, modalData, closeModal, toast, t, refreshPro
               <div key={u.id} className="flex items-center gap-3 py-2.5 border-b border-dashed border-border">
                 <div className="avatar">{initials(u.full_name)}</div>
                 <div className="flex-1 min-w-0">
-                  <div className="font-semibold">{u.full_name}</div>
+                  <div className="font-semibold flex items-center gap-2 flex-wrap">
+                    {u.full_name}
+                    {u.source === 'group' ? (
+                      <span className="chip chip-purple">{t('prj_member_via_group')}</span>
+                    ) : (
+                      <span className="chip chip-blue">{t('prj_member_direct')}</span>
+                    )}
+                  </div>
                   <div className="text-xs text-text-muted truncate">
                     {u.email} · {u.role}{u.company_group_name ? ` · ${u.company_group_name}` : ''}
                   </div>
                 </div>
-                {canManageProjectTeam && (
+                {canManageProjectTeam && u.source === 'group' && (
+                  <span className="text-text-muted shrink-0" title={t('prj_member_group_hint')}>
+                    <Icon name="info" size={16} />
+                  </span>
+                )}
+                {canManageProjectTeam && u.source !== 'group' && (
                   <button
                     type="button"
                     className="btn-icon text-danger shrink-0"
@@ -3290,11 +3343,13 @@ function FeedbackModal({ activeModal, modalData, closeModal, toast, t, refreshDa
                   {commentSending ? '...' : t('fb_comment_send')}
                 </button>
               </div>
-              <div className="flex justify-end mb-2">
-                <button type="button" className="btn btn-sm btn-s" disabled={saving} onClick={handleResolve}>
-                  <Icon name="check" size={12} /> {t('st_resolved')}
-                </button>
-              </div>
+              {status !== 'resolved' && status !== 'closed' && (
+                <div className="flex justify-end mb-2">
+                  <button type="button" className="btn btn-sm btn-s" disabled={saving} onClick={handleResolve}>
+                    <Icon name="check" size={12} /> {t('fb_mark_resolved')}
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -3490,6 +3545,11 @@ function BimDetailModal({ activeModal, modalData, closeModal, openModal, toast, 
       refreshData()
       toast('success', t('deleted'))
     } catch (err) {
+      if (err?.status === 404) {
+        closeModal()
+        refreshData()
+        return
+      }
       toast('err', err.message)
     }
   }

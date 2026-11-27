@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { fetchDisciplines } from '../api/disciplines'
 import { useI18n } from '../context/I18nContext'
+import { useApp } from '../context/AppContext'
 import { disciplineName } from '../utils/disciplineLabel'
 
 const FALLBACK = [
@@ -22,6 +23,7 @@ export default function DisciplineSelect({
   id,
 }) {
   const { t } = useI18n()
+  const { dataVersion } = useApp()
   const [list, setList] = useState(FALLBACK)
 
   useEffect(() => {
@@ -30,7 +32,7 @@ export default function DisciplineSelect({
         if (r.data?.length) setList(r.data)
       })
       .catch(() => {})
-  }, [])
+  }, [dataVersion])
 
   return (
     <select

@@ -202,6 +202,11 @@ const ICONS = {
       <circle {...S} cx="7" cy="7" r="1.5" />
     </>
   ),
+  'chevron-down': (
+    <>
+      <polyline {...S} points="6 9 12 15 18 9" />
+    </>
+  ),
 }
 
 export default function Icon({ name, size = 18, className = '', strokeWidth = 1.75 }) {

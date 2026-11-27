@@ -12,6 +12,8 @@ export function convertIfcInWorker({ ifcPath, workDir, baseName = 'model', optio
   return new Promise((resolve, reject) => {
     const worker = new Worker(workerUrl, {
       workerData: { ifcPath, workDir, baseName, options },
+      // Large bridge IFCs need headroom beyond default ~1.5–2GB old-space
+      resourceLimits: { maxOldGenerationSizeMb: 3072 },
     })
     let settled = false
     const finish = (fn, value) => {

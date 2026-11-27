@@ -57,3 +57,35 @@ describe('create64ByteAlignedUsdz', () => {
     assert.equal(dataOffset % 64, 0)
   })
 })
+
+describe('writeMeshesToUsdz streaming', () => {
+  it('writes aligned usdz without building one giant string', async () => {
+    const { writeMeshesToUsdz } = await import('../../src/ifc/usdzExport.js')
+    const { mkdtemp, readFile, rm } = await import('fs/promises')
+    const { tmpdir } = await import('os')
+    const path = await import('path')
+    const dir = await mkdtemp(path.join(tmpdir(), 'usdz-'))
+    const out = path.join(dir, 'model.usdz')
+    const groups = [{
+      key: 'arch_IfcWall_AABBCC',
+      name: 'arch_IfcWall_AABBCC',
+      color: [0.8, 0.2, 0.1],
+      opacity: 1,
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0]),
+      indices: new Uint32Array([0, 1, 2, 1, 3, 2]),
+    }]
+    try {
+      await writeMeshesToUsdz(groups, out, { discipline: 'architecture' })
+      const zip = await readFile(out)
+      const nameLen = Buffer.from('model.usda', 'utf8').length
+      const dataOffset = 30 + nameLen + ((64 - ((30 + nameLen) % 64)) % 64)
+      assert.equal(dataOffset % 64, 0)
+      assert.ok(zip.length > dataOffset)
+      const usda = zip.subarray(dataOffset).toString('utf8')
+      assert.match(usda, /#usda 1\.0/)
+      assert.match(usda, /def Mesh/)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})

@@ -1,3 +1,5 @@
+import fs from 'fs'
+import fsp from 'fs/promises'
 import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3'
 import { Upload } from '@aws-sdk/lib-storage'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
@@ -106,6 +108,41 @@ export async function uploadObject(key, body, contentType, onProgress) {
     await getClient().send(new PutObjectCommand(params))
   }
   onProgress?.(buf.length)
+
+  return { key, publicUrl: s3PublicUrl(key) }
+}
+
+/**
+ * Multipart upload from disk — avoids loading IFC/GLB/USDZ entirely into RAM.
+ */
+export async function uploadFile(key, filePath, contentType, onProgress) {
+  if (!s3Enabled()) {
+    throw new Error('S3 is not configured')
+  }
+  const { size } = await fsp.stat(filePath)
+  const body = fs.createReadStream(filePath)
+  const params = {
+    Bucket: config.aws.s3Bucket,
+    Key: key,
+    Body: body,
+    ContentType: contentType,
+    ContentLength: size,
+  }
+
+  if (size > 5 * 1024 * 1024) {
+    const upload = new Upload({
+      client: getClient(),
+      params,
+      queueSize: 4,
+      partSize: 8 * 1024 * 1024,
+      leavePartsOnError: false,
+    })
+    if (onProgress) upload.on('httpUploadProgress', (p) => onProgress(p.loaded ?? 0))
+    await upload.done()
+  } else {
+    await getClient().send(new PutObjectCommand(params))
+  }
+  onProgress?.(size)
 
   return { key, publicUrl: s3PublicUrl(key) }
 }

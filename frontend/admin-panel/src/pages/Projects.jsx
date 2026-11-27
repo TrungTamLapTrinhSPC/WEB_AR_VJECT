@@ -72,7 +72,7 @@ function ProjectCard({ p, index, t, openModal, canManageProjectTeam }) {
 
 export default function Projects() {
   const { t } = useI18n()
-  const { openModal, projectsVersion } = useApp()
+  const { openModal, dataVersion } = useApp()
   const { canManageProjects, canManageProjectTeam } = usePermissions()
   const [projects, setProjects] = useState([])
   const [loading, setLoading] = useState(true)
@@ -105,7 +105,7 @@ export default function Projects() {
 
   useEffect(() => {
     load()
-  }, [load, projectsVersion])
+  }, [load, dataVersion])
 
   return (
     <>

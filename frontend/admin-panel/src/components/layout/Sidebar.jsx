@@ -13,6 +13,7 @@ const NAV = [
   ]},
   { section: 'nav_content', items: [
     { to: '/bim', icon: 'cube', label: 'nav_bim' },
+    { to: '/disciplines', icon: 'tag', label: 'nav_disciplines', adminOnly: true },
     { to: '/qr', icon: 'qr', label: 'nav_qr' },
     { to: '/gps', icon: 'map-pin', label: 'nav_gps' },
     { to: '/elements', icon: 'wrench', label: 'nav_elements' },

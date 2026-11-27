@@ -65,7 +65,10 @@ export async function cacheDelPattern(pattern) {
   }
 }
 
-async function getGeneration(resource) {
+/** Resources whose changes alter project list counts and /projects/:id/stats. */
+const PROJECT_COUNT_RESOURCES = new Set(['projects', 'bim-models', 'qr-markers', 'gps-pois', 'feedbacks'])
+
+export async function getGeneration(resource) {
   try {
     const v = await getRedis().get(`${resource}:gen`)
     return v == null ? '0' : String(v)
@@ -91,9 +94,19 @@ export async function invalidateResource(resource, id = null) {
     console.warn('[cache] incr gen failed:', resource, err.message)
   }
 
+  if (PROJECT_COUNT_RESOURCES.has(resource)) {
+    try {
+      if (resource !== 'projects') await getRedis().incr('projects:gen')
+      await getRedis().incr('project-stats:gen')
+    } catch (err) {
+      console.warn('[cache] incr project gen failed:', resource, err.message)
+    }
+  }
+
   if (id) await cacheDel(`${resource}:${id}`, `${resource}:${id}:stats`)
   if (resource === 'users') await cacheDel('users:stats')
   if (resource === 'feedbacks') await cacheDel('feedbacks:board')
+  if (resource === 'disciplines') await cacheDel('disciplines:list')
   if (resource === 'projects' || resource === 'bim-models' || resource === 'qr-markers' || resource === 'feedbacks') {
     await cacheDel('dashboard:stats', 'dashboard:recent-feedback')
   }

@@ -24,6 +24,12 @@ export function errorHandler(err, _req, res, _next) {
     })
   }
 
+  if (err?.code === 'ER_DUP_ENTRY') {
+    return res.status(409).json({
+      error: { code: 'CONFLICT', message: 'Duplicate value already exists', details: [] },
+    })
+  }
+
   console.error(err)
   return res.status(500).json({
     error: { code: 'INTERNAL_ERROR', message: 'Internal server error', details: [] },

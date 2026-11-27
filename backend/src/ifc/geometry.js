@@ -334,17 +334,14 @@ export async function loadIfcMeshes(ifcData, options = {}) {
     meshNames[raw.globalId] = raw.meshName
   }
 
+  const elementCount = shifted.length
   const groups = mergeMaterialGroups(shifted, discipline)
-  const stats = computeStats(groups, shifted.length)
+  const stats = computeStats(groups, elementCount)
+  // Drop per-element copies — groups already hold merged geometry (large IFC RAM)
+  shifted.length = 0
 
-  // Per-element meshes (v1 API) — giữ để ifcConvert.js cũ không lỗi `meshes.length`
-  const meshes = shifted.map((el) => ({
-    name: meshNames[el.globalId],
-    globalId: el.globalId,
-    positions: el.positions,
-    indices: el.indices,
-    color: el.color,
-  }))
+  // v1 per-element meshes omitted — groups already hold geometry; avoids doubling RAM on large IFCs
+  const meshes = []
 
   const rtcCenterIfc = [rtc[0], -rtc[2], rtc[1]]
 

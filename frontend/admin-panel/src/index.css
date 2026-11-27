@@ -53,6 +53,10 @@
   .btn-s:hover {
     @apply bg-[#15803D];
   }
+  .btn:disabled,
+  .btn:disabled:hover {
+    @apply bg-border-light text-text-muted border-border cursor-not-allowed shadow-none;
+  }
   .btn-ghost {
     @apply border-none bg-transparent text-text-muted px-2 py-1.5;
   }

@@ -4,19 +4,13 @@ import { useApp } from '../context/AppContext'
 import Icon from '../components/Icon'
 import { initials, parseJson } from '../utils/helpers'
 import { fetchFeedbackBoard, updateFeedback } from '../api/feedbacks'
+import { prioClass, prioLabelKey } from '../utils/feedbackStatus'
 
 const TABS = [
   { key: 'pending', labelKey: 'fb_tab_pending', keys: ['open', 'pending'] },
   { key: 'in_progress', labelKey: 'fb_tab_progress', keys: ['in_progress'] },
   { key: 'done', labelKey: 'fb_tab_done', keys: ['resolved', 'closed'] },
 ]
-
-function mapPrio(p) {
-  if (p === 'high' || p === 'hi') return 'hi'
-  if (p === 'low') return 'low'
-  if (p === 'critical' || p === 'cr') return 'cr'
-  return 'med'
-}
 
 function emptyBoard() {
   return { open: [], in_progress: [], resolved: [], closed: [], pending: [] }
@@ -29,7 +23,7 @@ function FeedbackListRow({ f, t, onOpen, onStatusChange, saving }) {
       <button type="button" className="fb-list-main" onClick={() => onOpen(f.id)}>
         <div className="flex justify-between gap-2 items-start">
           <div className="font-semibold text-sm text-left">{f.title || t('fb_no_title')}</div>
-          <span className={`prio prio-${mapPrio(f.priority)} shrink-0`}>{(f.priority || 'normal').toUpperCase()}</span>
+          <span className={`prio prio-${prioClass(f.priority)} shrink-0`}>{t(prioLabelKey(f.priority))}</span>
         </div>
         {f.content ? <div className="text-xs text-text-muted line-clamp-2 mt-1 text-left">{f.content}</div> : null}
         <div className="flex flex-wrap gap-2 text-[11px] text-text-muted mt-2 items-center">

@@ -78,37 +78,12 @@ export async function convertIfcToOutputs(ifcPath, workDir, arg3 = 'model', arg4
     console.warn('[ifc-js] PSet extraction warning:', psetErr.message)
   }
 
-  // Attach properties & psets directly to each element in elementRanges
-  for (const group of groups) {
-    for (const range of group.elementRanges) {
-      const rawId = range.ifcId.replace(/_dup\d+$/, '')
-      const elData = psetsData.elements?.[rawId] || psetsData.elements?.[range.ifcId]
-      if (elData) {
-        range.properties = elData.properties || {}
-        range.psets = elData.psets || {}
-      } else {
-        range.properties = {}
-        range.psets = {}
-      }
-    }
-  }
-
-  // Backwards compatibility for clients/endpoints expecting metadata.elements (METADATA_CONVERTER_SPEC & bimController)
-  const elements = Object.entries(psetsData.elements || {}).map(([globalId, el]) => ({
-    id: globalId,
-    global_id: globalId,
-    name: el.name,
-    type: el.type,
-    properties: el.properties || {},
-    psets: el.psets || {},
-  }))
-
-  const elementsWithProps = elements.filter(
+  const elementsWithProps = Object.values(psetsData.elements || {}).filter(
     (e) => e.properties && Object.keys(e.properties).length > 0,
   ).length
   stats.elements_with_properties = elementsWithProps
 
-  // 2. Build Metadata V2
+  // 2. Build Metadata V2 (ranges only; full PSets in psets.json)
   const metadataV2 = buildMetadataV2({
     groups,
     rtcCenter,
@@ -117,7 +92,6 @@ export async function convertIfcToOutputs(ifcPath, workDir, arg3 = 'model', arg4
     displayName,
     psetsUrl: `./${psetsFileName}`,
     stats,
-    elements,
   })
 
   console.log(
@@ -126,31 +100,42 @@ export async function convertIfcToOutputs(ifcPath, workDir, arg3 = 'model', arg4
     + `(RTC: ${rtcCenter.map((v) => v.toFixed(4)).join(', ')})`,
   )
 
+  const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null
+
+  // Free web-ifc WASM before heavy GLB/USDZ exports
+  closeModel(api, modelID)
+
+  // 3. Export GLB (Merged per material group)
+  onProgress?.({ stage: 'export_glb', percent: 40 })
+  await writeMeshesToGlb(groups, glbPath)
+
+  // 4. Export USDZ — required for AR; stream to avoid Invalid string length / OOM
+  onProgress?.({ stage: 'export_usdz', percent: 55 })
   try {
-    // 3. Export GLB (Merged per material group)
-    await writeMeshesToGlb(groups, glbPath)
-
-    // 4. Export USDZ (Merged per material group, 64-byte aligned)
-    try {
-      await writeMeshesToUsdz(groups, usdzPath, { discipline })
-    } catch (usdzErr) {
-      console.warn('[ifc-js] USDZ export failed (GLB still produced):', usdzErr.message)
-    }
-
-    // 5. Write metadata V2 and PSet JSON
-    await fs.writeFile(metaPath, JSON.stringify(metadataV2, null, 2), 'utf8')
-    await fs.writeFile(psetsPath, JSON.stringify(psetsData, null, 2), 'utf8')
-  } finally {
-    closeModel(api, modelID)
+    await writeMeshesToUsdz(groups, usdzPath, { discipline })
+  } catch (usdzErr) {
+    const detail = usdzErr?.message || String(usdzErr)
+    console.error('[ifc-js] USDZ export failed:', detail)
+    throw new Error(`USDZ export failed: ${detail}`)
   }
 
   const usdzStat = await fs.stat(usdzPath).catch(() => null)
+  if (!usdzStat?.size) {
+    throw new Error('USDZ export failed: output file missing or empty')
+  }
+
+  // 5. Write metadata V2 and PSet JSON (compact — pretty-print doubles size/RAM)
+  onProgress?.({ stage: 'metadata', percent: 70 })
+  await fs.writeFile(metaPath, JSON.stringify(metadataV2), 'utf8')
+  await fs.writeFile(psetsPath, JSON.stringify(psetsData), 'utf8')
 
   return {
     glbPath,
-    usdzPath: usdzStat ? usdzPath : null,
+    usdzPath,
     metadataPath: metaPath,
     psetsPath,
+    discipline,
+    metadataVersion: 2,
   }
 }
 

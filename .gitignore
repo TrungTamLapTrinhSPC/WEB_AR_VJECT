@@ -5,3 +5,11 @@ dist/
 !.env.example
 *.log
 .DS_Store
+
+# Large BIM samples — keep local / S3 only (GitHub limit 100MB)
+*.ifc
+*.IFC
+
+# DB dumps
+backend/backups/
+*.sql.gz

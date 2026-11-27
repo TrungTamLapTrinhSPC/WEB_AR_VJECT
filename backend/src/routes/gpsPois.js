@@ -7,13 +7,13 @@ import { requireRole } from '../middleware/auth.js'
 import {
   buildCursorClause, clampLimit, paginatedResponse, decodeCursor,
 } from '../utils/cursor.js'
-import { cacheGet, cacheSet, hashFilters, listCacheKey, invalidateResource } from '../utils/cache.js'
+import { cacheGet, cacheSet, listCacheKey, invalidateResource } from '../utils/cache.js'
 
 const router = Router()
 
 router.get('/map', asyncHandler(async (req, res) => {
   const { model_id, project_id } = req.query
-  const cacheKey = `gps-pois:map:${hashFilters({ model_id, project_id })}`
+  const cacheKey = await listCacheKey('gps-pois', { map: true, model_id, project_id })
   const cached = await cacheGet(cacheKey)
   if (cached) return res.json(cached)
 

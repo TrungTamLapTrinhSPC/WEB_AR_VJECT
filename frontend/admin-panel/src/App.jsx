@@ -22,6 +22,7 @@ import Feedback from './pages/Feedback'
 import Users from './pages/Users'
 import CompanyGroups from './pages/CompanyGroups'
 import ProjectAttributeGroups from './pages/ProjectAttributeGroups'
+import Disciplines from './pages/Disciplines'
 import Settings from './pages/Settings'
 import Audit from './pages/Audit'
 import { getBasename } from './utils/basePath'
@@ -53,6 +54,7 @@ function AppShell() {
             <Route path="users" element={<AdminRoute><Users /></AdminRoute>} />
             <Route path="groups" element={<AdminRoute><CompanyGroups /></AdminRoute>} />
             <Route path="attribute-groups" element={<AdminRoute><ProjectAttributeGroups /></AdminRoute>} />
+            <Route path="disciplines" element={<AdminRoute><Disciplines /></AdminRoute>} />
             <Route path="settings" element={<AdminRoute><Settings /></AdminRoute>} />
             <Route path="audit" element={<AdminRoute><Audit /></AdminRoute>} />
           </Route>

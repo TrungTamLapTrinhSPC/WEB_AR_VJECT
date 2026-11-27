@@ -423,6 +423,8 @@ export function buildMetadataV2({
   stats,
   elements,
 }) {
+  // Keep ranges lean — properties/psets live in psets.json (Phase 1 spec).
+  // Inlining them here blew metadata to tens/hundreds of MB and OOM'd convert.
   const materialGroups = groups.map((g) => ({
     key: g.key,
     discipline: g.discipline,
@@ -432,10 +434,20 @@ export function buildMetadataV2({
     opacity: g.opacity !== undefined ? g.opacity : 1.0,
     vertexCount: g.positions.length / 3,
     indexCount: g.indices.length,
-    elementRanges: g.elementRanges,
+    elementRanges: (g.elementRanges || []).map((r) => ({
+      expressID: r.expressID,
+      ifcId: r.ifcId,
+      ifcType: r.ifcType,
+      name: r.name,
+      vertexStart: r.vertexStart,
+      vertexEnd: r.vertexEnd,
+      indexStart: r.indexStart,
+      indexEnd: r.indexEnd,
+      bbox: r.bbox,
+    })),
   }))
 
-  const res = {
+  return {
     version: 2,
     discipline,
     displayName: displayName || discipline,
@@ -445,11 +457,5 @@ export function buildMetadataV2({
     elementsSummary: stats,
     psetsUrl,
   }
-
-  if (elements) {
-    res.elements = elements
-  }
-
-  return res
 }
 

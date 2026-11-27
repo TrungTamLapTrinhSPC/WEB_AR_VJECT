@@ -13,7 +13,7 @@ import {
   buildCursorClause, clampLimit, paginatedResponse, decodeCursor,
 } from '../utils/cursor.js'
 import {
-  cacheGet, cacheSet, listCacheKey, invalidateResource,
+  cacheGet, cacheSet, listCacheKey, invalidateResource, getGeneration,
 } from '../utils/cache.js'
 import { ensureModelsProjectFolder, isS3Configured, uploadObject } from '../utils/s3.js'
 import { notifyProjectAssignment } from '../utils/notify.js'
@@ -167,7 +167,7 @@ router.get('/:id', asyncHandler(async (req, res) => {
 router.get('/:id/stats', asyncHandler(async (req, res) => {
   await assertProjectAccess(req.user.sub, req.user.role, req.params.id)
 
-  const cacheKey = `projects:${req.params.id}:stats`
+  const cacheKey = `projects:${req.params.id}:stats:g${await getGeneration('project-stats')}`
   const cached = await cacheGet(cacheKey)
   if (cached) return res.json(cached)
 
@@ -195,7 +195,7 @@ router.get('/:id/stats', asyncHandler(async (req, res) => {
 router.get('/:id/team', asyncHandler(async (req, res) => {
   await assertProjectAccess(req.user.sub, req.user.role, req.params.id)
 
-  const rows = await query(
+  const directRows = await query(
     `SELECT u.id, u.email, u.full_name, u.role, cg.name AS company_group_name, pu.created_at AS assigned_at
      FROM project_users pu
      JOIN users u ON u.id = pu.user_id
@@ -203,6 +203,23 @@ router.get('/:id/team', asyncHandler(async (req, res) => {
      WHERE pu.project_id = ? AND u.deleted_at IS NULL`,
     [req.params.id],
   )
+  const groupRows = await query(
+    `SELECT u.id, u.email, u.full_name, u.role, cg.name AS company_group_name, pcg.created_at AS assigned_at
+     FROM project_company_groups pcg
+     JOIN company_groups cg ON cg.id = pcg.company_group_id
+     JOIN users u ON u.company_group_id = pcg.company_group_id
+     WHERE pcg.project_id = ? AND u.deleted_at IS NULL
+     ORDER BY u.full_name`,
+    [req.params.id],
+  )
+  const directIds = new Set(directRows.map((u) => u.id))
+  const groupMemberIds = new Set(groupRows.map((u) => u.id))
+  const rows = [
+    ...directRows.map((u) => ({ ...u, source: 'direct', in_group: groupMemberIds.has(u.id) })),
+    ...groupRows
+      .filter((u) => !directIds.has(u.id))
+      .map((u) => ({ ...u, source: 'group', in_group: true })),
+  ]
   const groups = await query(
     `SELECT pcg.id, pcg.company_group_id, cg.name, pcg.created_at
      FROM project_company_groups pcg

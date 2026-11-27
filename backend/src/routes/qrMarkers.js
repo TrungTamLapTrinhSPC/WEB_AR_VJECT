@@ -18,14 +18,29 @@ function numOr(value, fallback) {
   return Number.isFinite(n) ? n : fallback
 }
 
+function bool01(value, fallback = 0) {
+  if (value === undefined || value === null || value === '') return fallback
+  if (value === true || value === 1 || value === '1' || value === 'true') return 1
+  return 0
+}
+
+function pierIdOrNull(value) {
+  if (value === undefined || value === null) return null
+  const s = String(value).trim()
+  if (!s) return null
+  return s.slice(0, 100)
+}
+
 const PATCH_FIELDS = [
   'floor_level', 'physical_width_m', 'bim_pos_x', 'bim_pos_y', 'bim_pos_z', 'rotation_angle',
-  'qr_image_url', 'expires_at',
+  'placed_on_site', 'pier_id', 'qr_image_url', 'expires_at',
 ]
 
 const PATCH_NUMERIC = new Set([
   'physical_width_m', 'bim_pos_x', 'bim_pos_y', 'bim_pos_z', 'rotation_angle',
 ])
+
+const PATCH_BOOL01 = new Set(['placed_on_site'])
 
 function resolveQrExpiresAt(body) {
   if (body.expires_at) return body.expires_at
@@ -36,7 +51,7 @@ function resolveQrExpiresAt(body) {
 
 router.get('/', asyncHandler(async (req, res) => {
   const limit = clampLimit(req.query.limit)
-  const { project_id, floor_level, search } = req.query
+  const { project_id, floor_level, pier_id, placed_on_site, search } = req.query
   const cursor = req.query.cursor
   if (cursor && !decodeCursor(cursor)) throw new AppError('VALIDATION_ERROR', 'Invalid cursor')
 
@@ -44,9 +59,14 @@ router.get('/', asyncHandler(async (req, res) => {
   let where = 'WHERE q.deleted_at IS NULL'
   if (project_id) { where += ' AND q.project_id = ?'; params.push(project_id) }
   if (floor_level) { where += ' AND q.floor_level = ?'; params.push(floor_level) }
+  if (pier_id) { where += ' AND q.pier_id = ?'; params.push(pier_id) }
+  if (placed_on_site !== undefined && placed_on_site !== '') {
+    where += ' AND q.placed_on_site = ?'
+    params.push(bool01(placed_on_site))
+  }
   if (search) {
-    where += ' AND (q.marker_code LIKE ? OR q.floor_level LIKE ?)'
-    params.push(`%${search}%`, `%${search}%`)
+    where += ' AND (q.marker_code LIKE ? OR q.floor_level LIKE ? OR q.pier_id LIKE ?)'
+    params.push(`%${search}%`, `%${search}%`, `%${search}%`)
   }
 
   const { clause, params: cursorParams } = buildCursorClause(cursor, 'q')
@@ -121,10 +141,17 @@ router.post('/', requireRole('admin', 'bql', 'engineer'), asyncHandler(async (re
   const {
     marker_code, project_id, floor_level, physical_width_m = 0.15,
     bim_pos_x = 0, bim_pos_y = 0, bim_pos_z = 0, rotation_angle = 0,
+    placed_on_site = 0, pier_id,
   } = req.body
   if (!marker_code || !project_id) {
     throw new AppError('VALIDATION_ERROR', 'marker_code and project_id required')
   }
+
+  const dup = await queryOne(
+    'SELECT id FROM qr_markers WHERE marker_code = ? AND deleted_at IS NULL',
+    [marker_code],
+  )
+  if (dup) throw new AppError('CONFLICT', 'Marker code already exists', 409)
 
   const id = uuidv4()
   const expiresAt = resolveQrExpiresAt(req.body)
@@ -132,11 +159,13 @@ router.post('/', requireRole('admin', 'bql', 'engineer'), asyncHandler(async (re
     `INSERT INTO qr_markers (
       id, marker_code, project_id, floor_level, physical_width_m,
       bim_pos_x, bim_pos_y, bim_pos_z, rotation_angle,
+      placed_on_site, pier_id,
       expires_at, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
     [
       id, marker_code, project_id, floor_level || null, numOr(physical_width_m, 0.15),
       numOr(bim_pos_x, 0), numOr(bim_pos_y, 0), numOr(bim_pos_z, 0), numOr(rotation_angle, 0),
+      bool01(placed_on_site, 0), pierIdOrNull(pier_id),
       expiresAt,
     ],
   )
@@ -170,6 +199,16 @@ router.patch('/:id', requireRole('admin', 'bql'), asyncHandler(async (req, res) 
     if (PATCH_NUMERIC.has(f)) {
       sets.push(`${f} = ?`)
       params.push(numOr(req.body[f], null))
+      continue
+    }
+    if (PATCH_BOOL01.has(f)) {
+      sets.push(`${f} = ?`)
+      params.push(bool01(req.body[f]))
+      continue
+    }
+    if (f === 'pier_id') {
+      sets.push('pier_id = ?')
+      params.push(pierIdOrNull(req.body[f]))
       continue
     }
     sets.push(`${f} = ?`)

@@ -14,14 +14,15 @@ import {
   buildCursorClause, clampLimit, paginatedResponse, decodeCursor,
 } from '../utils/cursor.js'
 import {
-  cacheGet, cacheSet, hashFilters, invalidateResource,
+  cacheGet, cacheSet, listCacheKey, invalidateResource,
 } from '../utils/cache.js'
-import { convertIfcToOutputs } from '../utils/ifcConvert.js'
+import { convertIfcInWorker } from '../utils/convertInWorker.js'
 import {
   ensureModelsProjectFolder,
   isS3Configured,
   modelsObjectPrefix,
   uploadObject,
+  uploadFile,
 } from '../utils/s3.js'
 import {
   BIM_DISCIPLINE_FIELDS,
@@ -36,6 +37,13 @@ import {
   removeSession,
   CHUNK_SIZE_BYTES,
 } from '../utils/chunkUpload.js'
+import {
+  createUploadJob,
+  getUploadJob,
+  updateUploadJob,
+  progressReporter,
+  runInConvertQueue,
+} from '../utils/uploadJobs.js'
 
 async function fetchBimRow(id) {
   return queryOne(
@@ -113,7 +121,7 @@ router.get('/', asyncHandler(async (req, res) => {
   if (cursor && !decodeCursor(cursor)) throw new AppError('VALIDATION_ERROR', 'Invalid cursor')
 
   const filters = { project_id, discipline, search, cursor, limit }
-  const cacheKey = `bim-models:list:${hashFilters(filters)}`
+  const cacheKey = await listCacheKey('bim-models', filters)
   const cached = await cacheGet(cacheKey)
   if (cached) return res.json(cached)
 
@@ -220,12 +228,14 @@ async function validateIfcUploadRequest(req, body) {
   return { project_id, name, version, disciplineId, description, overrideDisciplineColors, boostColorVibrancy }
 }
 
-async function processIfcAtPath(req, res, {
-  ifcPath, ifcOriginalName, previews = [], project_id, name, version, disciplineId, description, overrideDisciplineColors, boostColorVibrancy = true, extraCleanup = [],
+async function processIfcAtPath({
+  ifcPath, ifcOriginalName, previews = [], project_id, name, version, disciplineId, description,
+  overrideDisciplineColors, boostColorVibrancy = true, extraCleanup = [], onProgress,
 }) {
   const modelId = uuidv4()
   const workDir = path.join(ifcUploadRoot, modelId)
   const cleanup = [ifcPath, ...previews.map((p) => p.path), ...extraCleanup]
+  const report = (stage, percent) => onProgress?.({ stage, percent })
 
   const discRow = await queryOne('SELECT code FROM disciplines WHERE id = ?', [disciplineId])
   const disciplineCode = normalizeDisciplineCode(discRow?.code)
@@ -236,12 +246,20 @@ async function processIfcAtPath(req, res, {
   let outputs
   try {
     await fs.mkdir(workDir, { recursive: true })
+    report('parsing', 8)
     const tConvStart = Date.now()
-    outputs = await convertIfcToOutputs(ifcPath, workDir, 'model', {
-      discipline: disciplineCode,
-      displayName: name || disciplineCode,
-      overrideDisciplineColors,
-      boostColorVibrancy,
+    // Worker isolates web-ifc + export RAM so API polling stays alive
+    outputs = await convertIfcInWorker({
+      ifcPath,
+      workDir,
+      baseName: 'model',
+      options: {
+        discipline: disciplineCode,
+        displayName: name || disciplineCode,
+        overrideDisciplineColors,
+        boostColorVibrancy,
+      },
+      onProgress: report,
     })
     console.log(`[upload-ifc] Model ${modelId}: IFC conversion completed in ${Date.now() - tConvStart}ms`)
   } catch (err) {
@@ -251,53 +269,50 @@ async function processIfcAtPath(req, res, {
     throw new AppError('CONVERSION_FAILED', err.message || 'IFC conversion failed', 422)
   }
 
+  if (!outputs?.usdzPath) {
+    await fs.rm(workDir, { recursive: true, force: true }).catch(() => {})
+    await removePaths(cleanup)
+    throw new AppError('CONVERSION_FAILED', 'USDZ export failed: output file missing', 422)
+  }
+
+  const usdzStat = await fs.stat(outputs.usdzPath).catch(() => null)
+  if (!usdzStat?.size) {
+    await fs.rm(workDir, { recursive: true, force: true }).catch(() => {})
+    await removePaths(cleanup)
+    throw new AppError('CONVERSION_FAILED', 'USDZ export failed: output file missing or empty', 422)
+  }
+
   const prefix = modelsObjectPrefix(project_id, modelId)
   await ensureModelsProjectFolder(project_id)
 
   const modelFiles = { s3_prefix: prefix }
 
   try {
+    report('uploading', 75)
     const tUpStart = Date.now()
-    const ifcBuf = await fs.readFile(ifcPath)
-    const glbBuf = await fs.readFile(outputs.glbPath)
-    const metaRaw = await fs.readFile(outputs.metadataPath, 'utf8')
 
-    let usdzBuf = null
-    if (outputs.usdzPath) {
-      usdzBuf = await fs.readFile(outputs.usdzPath).catch(() => null)
-    }
-
-    let psetsRaw = null
-    if (outputs.psetsPath) {
-      psetsRaw = await fs.readFile(outputs.psetsPath, 'utf8').catch(() => null)
-    }
-
+    // Stream large assets from disk — never buffer IFC+GLB+USDZ together in RAM
     const uploadTasks = [
-      uploadObject(`${prefix}/source.ifc`, ifcBuf, 'application/octet-stream').then((up) => {
+      uploadFile(`${prefix}/source.ifc`, ifcPath, 'application/octet-stream').then((up) => {
         modelFiles.ifc_url = up.publicUrl
       }),
-      uploadObject(`${prefix}/model.glb`, glbBuf, 'model/gltf-binary').then((up) => {
+      uploadFile(`${prefix}/model.glb`, outputs.glbPath, 'model/gltf-binary').then((up) => {
         modelFiles.glb_url = up.publicUrl
         modelFiles.asset_bundle_url = up.publicUrl
       }),
-      uploadObject(`${prefix}/metadata.json`, metaRaw, 'application/json').then((up) => {
+      uploadFile(`${prefix}/model.usdz`, outputs.usdzPath, 'model/vnd.usdz+zip').then((up) => {
+        modelFiles.usdz_url = up.publicUrl
+      }),
+      uploadFile(`${prefix}/metadata.json`, outputs.metadataPath, 'application/json').then((up) => {
         modelFiles.metadata_url = up.publicUrl
         modelFiles.metadata_version = outputs.metadataVersion ?? 2
       }),
     ]
 
-    if (usdzBuf) {
-      uploadTasks.push(
-        uploadObject(`${prefix}/model.usdz`, usdzBuf, 'model/vnd.usdz+zip').then((up) => {
-          modelFiles.usdz_url = up.publicUrl
-        }),
-      )
-    }
-
-    if (psetsRaw) {
+    if (outputs.psetsPath && fsSync.existsSync(outputs.psetsPath)) {
       const psetsKey = `${prefix}/${outputs.discipline || disciplineCode}_psets.json`
       uploadTasks.push(
-        uploadObject(psetsKey, psetsRaw, 'application/json').then((up) => {
+        uploadFile(psetsKey, outputs.psetsPath, 'application/json').then((up) => {
           modelFiles.psets_url = up.publicUrl
         }),
       )
@@ -309,9 +324,8 @@ async function processIfcAtPath(req, res, {
         (async () => {
           const ext = path.extname(prev.originalname).toLowerCase() || '.jpg'
           const mime = prev.mimetype || 'image/jpeg'
-          const buf = await fs.readFile(prev.path)
           const key = `${prefix}/preview-${i + 1}${ext}`
-          const up = await uploadObject(key, buf, mime)
+          const up = await uploadFile(key, prev.path, mime)
           previewUrls[i] = up.publicUrl
         })(),
       )
@@ -319,6 +333,7 @@ async function processIfcAtPath(req, res, {
 
     await Promise.all(uploadTasks)
     console.log(`[upload-ifc] Model ${modelId}: S3 parallel uploads completed in ${Date.now() - tUpStart}ms`)
+    report('uploading', 90)
 
     const validPreviewUrls = previewUrls.filter(Boolean)
     if (validPreviewUrls.length) {
@@ -328,6 +343,7 @@ async function processIfcAtPath(req, res, {
 
     let fullMeta = {}
     try {
+      const metaRaw = await fs.readFile(outputs.metadataPath, 'utf8')
       fullMeta = JSON.parse(metaRaw)
     } catch {
       fullMeta = {}
@@ -363,7 +379,8 @@ async function processIfcAtPath(req, res, {
     await invalidateResource('bim-models')
     const model = await fetchBimRow(modelId)
     console.log(`[upload-ifc] Model ${modelId}: Total process finished in ${Date.now() - tStart}ms`)
-    res.status(201).json(model)
+    report('done', 100)
+    return model
   } catch (err) {
     console.error('[upload-ifc] upload/db:', err)
     if (err instanceof AppError) throw err
@@ -408,9 +425,6 @@ router.post(
   requireRole('admin', 'bql', 'engineer'),
   handlePreviewUpload,
   asyncHandler(async (req, res) => {
-    if (req.setTimeout) req.setTimeout(600000)
-    if (res.setTimeout) res.setTimeout(600000)
-
     const fields = await validateIfcUploadRequest(req, req.body)
     const { uploadId } = req.params
 
@@ -418,8 +432,7 @@ router.post(
       ? req.files
       : Object.values(req.files || {}).flat()
 
-    // Accept preview images under any field name ('preview', 'previews', 'image', 'file', etc.)
-    // Filter out .ifc files in case client re-sent the source IFC file
+    // Accept preview images under any field name; filter out accidental .ifc parts
     const previews = allFiles.filter((f) => {
       const ext = path.extname(f.originalname || '').toLowerCase()
       const isIfc = f.fieldname === 'ifc' || ext === '.ifc'
@@ -427,20 +440,57 @@ router.post(
     })
     const extraCleanup = allFiles.filter((f) => !previews.includes(f)).map((f) => f.path).filter(Boolean)
 
-    let mergedPath
-    try {
-      const merged = await mergeChunksToFile(ifcUploadRoot, uploadId)
-      mergedPath = merged.mergedPath
-      await processIfcAtPath(req, res, {
-        ifcPath: mergedPath,
-        ifcOriginalName: merged.meta.filename,
-        previews,
-        extraCleanup,
-        ...fields,
-      })
-    } finally {
-      await removeSession(ifcUploadRoot, uploadId)
-    }
+    const job = await createUploadJob({
+      userId: req.user.sub,
+      name: fields.name || uploadId,
+    })
+
+    // Return immediately so Nginx/proxy cannot 504 during long IFC convert.
+    res.status(202).json({
+      job_id: job.id,
+      status: job.status,
+      progress: job.progress,
+      stage: job.stage,
+    })
+
+    runInConvertQueue(async () => {
+      const report = progressReporter(job.id, 5, 95)
+      try {
+        await updateUploadJob(job.id, { status: 'processing', stage: 'merging', progress: 3 })
+        const merged = await mergeChunksToFile(ifcUploadRoot, uploadId)
+        report({ stage: 'merging', percent: 10 })
+        const model = await processIfcAtPath({
+          ifcPath: merged.mergedPath,
+          ifcOriginalName: merged.meta.filename,
+          previews,
+          extraCleanup,
+          onProgress: report,
+          ...fields,
+        })
+        await updateUploadJob(job.id, {
+          status: 'done',
+          stage: 'done',
+          progress: 100,
+          model,
+          error: null,
+        })
+      } catch (err) {
+        console.error('[upload-ifc] background job failed:', job.id, err)
+        await updateUploadJob(job.id, {
+          status: 'failed',
+          stage: 'failed',
+          error: {
+            code: err?.code || 'UPLOAD_FAILED',
+            message: err?.message || 'IFC upload failed',
+          },
+        }).catch(() => {})
+        await removePaths(extraCleanup)
+      } finally {
+        await removeSession(ifcUploadRoot, uploadId).catch(() => {})
+      }
+    }).catch((err) => {
+      console.error('[upload-ifc] convert queue error:', job.id, err)
+    })
   }),
 )
 
@@ -470,15 +520,25 @@ router.post(
     const previews = allFiles.filter((f) => f !== ifcFile)
     const extraCleanup = allFiles.filter((f) => f !== ifcFile && !previews.includes(f)).map((f) => f.path).filter(Boolean)
 
-    await processIfcAtPath(req, res, {
+    const model = await processIfcAtPath({
       ifcPath: ifcFile.path,
       ifcOriginalName: ifcName,
       previews,
       extraCleanup,
       ...fields,
     })
+    res.status(201).json(model)
   }),
 )
+
+router.get('/upload-jobs/:jobId', asyncHandler(async (req, res) => {
+  const job = await getUploadJob(req.params.jobId)
+  if (!job) throw new AppError('NOT_FOUND', 'Upload job not found or expired', 404)
+  if (job.user_id !== req.user.sub && req.user.role !== 'admin') {
+    throw new AppError('FORBIDDEN', 'You do not have access to this upload job', 403)
+  }
+  res.json(job)
+}))
 
 router.get('/:id/offline-manifest', asyncHandler(async (req, res) => {
   const model = await fetchBimRow(req.params.id)

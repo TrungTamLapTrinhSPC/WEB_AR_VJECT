@@ -65,6 +65,7 @@ export default function Qr() {
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
   const [projectId, setProjectId] = useState('')
+  const [placedFilter, setPlacedFilter] = useState('')
   const hadItemsRef = useRef(false)
 
   const load = useCallback(async ({ silent = false } = {}) => {
@@ -73,6 +74,7 @@ export default function Qr() {
       const params = { limit: 50 }
       if (search) params.search = search
       if (projectId) params.project_id = projectId
+      if (placedFilter !== '') params.placed_on_site = placedFilter
       const res = await fetchQrMarkers(params)
       const next = res.data || []
       setItems(next)
@@ -83,7 +85,7 @@ export default function Qr() {
     } finally {
       if (!silent) setLoading(false)
     }
-  }, [search, projectId])
+  }, [search, projectId, placedFilter])
 
   useEffect(() => {
     load({ silent: hadItemsRef.current })
@@ -139,6 +141,21 @@ export default function Qr() {
     { id: 'project', label: t('qr_project'), render: (q) => q.project_name },
     { id: 'floor', label: t('qr_floor'), render: (q) => q.floor_level || '—' },
     {
+      id: 'pier',
+      label: t('qr_pier'),
+      className: 'font-mono text-xs',
+      render: (q) => q.pier_id || '—',
+    },
+    {
+      id: 'placed',
+      label: t('qr_placed'),
+      render: (q) => (
+        <span className={`chip ${Number(q.placed_on_site) ? 'chip-green' : 'chip-gray'}`}>
+          {Number(q.placed_on_site) ? t('qr_placed_yes') : t('qr_placed_no')}
+        </span>
+      ),
+    },
+    {
       id: 'pos',
       label: t('qr_pos'),
       className: 'font-mono text-xs text-text-muted',
@@ -190,6 +207,11 @@ export default function Qr() {
           {projects.map((p) => (
             <option key={p.id} value={p.id}>{p.name}</option>
           ))}
+        </select>
+        <select className="select" value={placedFilter} onChange={(e) => setPlacedFilter(e.target.value)}>
+          <option value="">{t('qr_placed_all')}</option>
+          <option value="1">{t('qr_placed_yes')}</option>
+          <option value="0">{t('qr_placed_no')}</option>
         </select>
         <button type="button" className="btn" onClick={load}><Icon name="refresh" size={14} /> {t('refresh')}</button>
       </div>

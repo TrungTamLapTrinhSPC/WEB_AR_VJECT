@@ -6,10 +6,11 @@ import Icon from '../components/Icon'
 import { initials } from '../utils/helpers'
 import { fetchDashboardStats, fetchRecentFeedbacks, fetchRecentBim } from '../api/dashboard'
 import { IMG } from '../data/images'
+import { feedbackStatusMeta, prioClass, prioLabelKey } from '../utils/feedbackStatus'
 
 export default function Dashboard() {
   const { t } = useI18n()
-  const { openModal } = useApp()
+  const { openModal, dataVersion } = useApp()
   const [stats, setStats] = useState(null)
   const [feedbacks, setFeedbacks] = useState([])
   const [bimList, setBimList] = useState([])
@@ -18,7 +19,7 @@ export default function Dashboard() {
     fetchDashboardStats().then(setStats).catch(() => {})
     fetchRecentFeedbacks(5).then((r) => setFeedbacks(r.data || [])).catch(() => {})
     fetchRecentBim(4).then((r) => setBimList(r.data || [])).catch(() => {})
-  }, [])
+  }, [dataVersion])
 
   return (
     <>
@@ -82,7 +83,10 @@ export default function Dashboard() {
                 <div className="font-semibold text-[13px] mb-0.5">{f.title}</div>
                 <div className="text-xs text-text-muted">{f.user_name} · {new Date(f.created_at).toLocaleDateString('vi-VN')}</div>
               </div>
-              <span className={`prio prio-${f.priority === 'high' ? 'hi' : 'med'}`}>{(f.priority || '').toUpperCase()}</span>
+              <div className="flex flex-col items-end gap-1 shrink-0">
+                <span className={`chip ${feedbackStatusMeta(f.status).chip}`}>{t(feedbackStatusMeta(f.status).key)}</span>
+                <span className={`prio prio-${prioClass(f.priority)}`}>{t(prioLabelKey(f.priority))}</span>
+              </div>
             </div>
           ))}
           {feedbacks.length === 0 && <div className="text-sm text-text-muted py-4">{t('empty_data')}</div>}
